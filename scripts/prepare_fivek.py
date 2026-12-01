@@ -6,14 +6,23 @@ then fetches one DNG at a time, demosaics it to linear RGB, shrinks it to
 512 px with a Gaussian pyramid and keeps only that small copy (about 1 MB per
 photo, 5 GB for the whole set). It can be stopped and restarted at any time.
 
-    # 1. table of contents (about 5,000 small requests, a few minutes, once)
-    uv run python scripts/prepare_fivek.py index
+    # 1. RAW photos -> data/fivek/raw_512/*.npy   (--limit 20 for a trial run)
+    uv run python scripts/prepare_fivek.py raw
 
-    # 2. RAW photos -> data/fivek/raw_512/*.npy   (--limit 20 for a pilot run)
-    uv run python scripts/prepare_fivek.py raw --limit 20
+    # 2. Expert C edits for the test photos (T2) -> data/fivek/expert_c_512/*.png
+    uv run python scripts/prepare_fivek.py expert
 
-    # 3. Expert C edits for the val and test photos -> data/fivek/expert_c_512/*.png
-    uv run python scripts/prepare_fivek.py expert --splits val test
+The table of contents and the train/val/test split ship with the project
+(scripts/fivek_index.json, scripts/fivek_splits.json) and are copied into the
+dataset folder on first use, so every machine and every team member works on
+the same photos. `index` rebuilds the table of contents from the archive
+(one small request per entry, about 40 minutes); it is only needed if the
+archive ever changes.
+
+Photos are fetched test split first, then val, then train. A download that is
+still running is therefore already usable: evaluation needs the test photos,
+early stopping the val photos, and training runs on any part of train.
+`--dry-run` shows what a command would fetch without fetching it.
 
 If you already have the extracted dataset, pass its folder instead:
     uv run python scripts/prepare_fivek.py raw --source /path/to/fivek_dataset
@@ -29,6 +38,7 @@ import argparse
 import http.client
 import io
 import json
+import shutil
 import tarfile
 import threading
 import time
@@ -48,6 +58,14 @@ from refgrade.preprocess import pyramid_downsample
 TAR_URL = "https://data.csail.mit.edu/graphics/fivek/fivek_dataset.tar"
 EXPERT_URL = "https://data.csail.mit.edu/graphics/fivek/img/tiff16_{expert}/{name}.tif"
 
+# Built with the `index` command on 2026-12-01 and shipped with the project.
+BUNDLED = {
+    "index.json": Path(__file__).with_name("fivek_index.json"),
+    "raw_512/splits.json": Path(__file__).with_name("fivek_splits.json"),
+}
+SPLIT_ORDER = ("test", "val", "train")  # download order
+TIFF_MAGIC = (b"II*\x00", b"MM\x00*")  # a DNG is a TIFF container
+
 
 # ---------------------------------------------------------------------------
 # HTTP range access
@@ -55,7 +73,7 @@ EXPERT_URL = "https://data.csail.mit.edu/graphics/fivek/img/tiff16_{expert}/{nam
 class RangeFetcher:
     """GET byte ranges of one URL over a kept-alive connection, with retries."""
 
-    def __init__(self, url: str, retries: int = 5):
+    def __init__(self, url: str, retries: int = 7):
         parts = urlsplit(url)
         self.host, self.path, self.retries = parts.netloc, parts.path, retries
         self.conn: http.client.HTTPSConnection | None = None
@@ -76,7 +94,7 @@ class RangeFetcher:
                 self.conn = None
                 if attempt == self.retries - 1:
                     raise
-                time.sleep(2**attempt)
+                time.sleep(min(30, 2**attempt))
                 print(f"  retry {attempt + 1} after {type(exc).__name__}")
 
     def size(self) -> int:
@@ -103,6 +121,13 @@ class RangeFetcher:
             return data
 
         return self._with_retries(action)
+
+    def get_resumable(self, start: int = 0, end: int | None = None, chunk: int = 2 * 1024 * 1024) -> bytes:
+        """Bytes [start, end) (default: the whole file) fetched chunk by chunk.
+        The server drops connections now and then; this way a drop costs one
+        chunk instead of restarting a 30 MB file from zero."""
+        end = self.size() if end is None else end
+        return b"".join(self.get(pos, min(end, pos + chunk)) for pos in range(start, end, chunk))
 
 
 class RangeFile(io.RawIOBase):
@@ -183,6 +208,16 @@ def expert_to_cache(tiff: bytes, out_path: Path, size: int) -> None:
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
+def seed(root: Path) -> None:
+    """Copy the shipped table of contents and split into the dataset folder,
+    unless it already has its own."""
+    for relative, source in BUNDLED.items():
+        target = root / relative
+        if not target.exists() and source.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+
 def load_index(root: Path) -> dict[str, dict]:
     path = root / "index.json"
     if not path.exists():
@@ -197,6 +232,27 @@ def write_splits(root: Path, names: list[str]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists():
         target.write_text(json.dumps(make_splits(names), indent=1))
+
+
+def load_splits(root: Path) -> dict[str, list[str]]:
+    return json.loads((root / "raw_512" / "splits.json").read_text())
+
+
+def by_split(root: Path, names: list[str]) -> list[str]:
+    """Order photos test, val, train (alphabetical inside each split)."""
+    splits = load_splits(root)
+    rank = {name: i for i, split in enumerate(SPLIT_ORDER) for name in splits[split]}
+    return sorted(names, key=lambda name: (rank.get(name, len(SPLIT_ORDER)), name))
+
+
+def report_cached(root: Path) -> None:
+    splits = load_splits(root)
+    have = {p.stem for p in (root / "raw_512").glob("*.npy")}
+    print("RAW photos cached: " + ", ".join(f"{s} {len(have & set(splits[s]))}/{len(splits[s])}" for s in SPLIT_ORDER))
+
+
+def preview(todo: list[str]) -> None:
+    print("dry run, nothing fetched. First in line: " + (", ".join(todo[:5]) or "(nothing)"))
 
 
 def select(names: list[str], wanted: list[str] | None) -> list[str]:
@@ -243,13 +299,19 @@ def cmd_raw(args) -> None:
         names = sorted(files)
         write_splits(root, names)
     else:
+        if args.source == TAR_URL:
+            seed(root)
         index = load_index(root)
         names = sorted(index)
-    names = select(names, args.names)
+        write_splits(root, names)
+    names = by_split(root, select(names, args.names))
     pending = [n for n in names if not (out_dir / f"{n}.npy").exists()]
     todo = pending[: args.limit] if args.limit else pending
-    download = "" if local else f" ({sum(index[n]['size'] for n in todo) / 1e9:.1f} GB to download)"
+    megabytes = 0.0 if local else sum(index[n]["size"] for n in todo) / 1e6
+    download = "" if local else f" ({megabytes / 1e3:.1f} GB to download)"
     print(f"{len(names) - len(pending)} of {len(names)} already cached; converting {len(todo)} now{download}")
+    if args.dry_run:
+        return preview(todo)
 
     fetchers: dict[int, RangeFetcher] = {}
 
@@ -260,18 +322,30 @@ def cmd_raw(args) -> None:
             else:
                 fetcher = fetchers.setdefault(threading.get_ident(), RangeFetcher(args.source))
                 entry = index[name]
-                raw_to_cache(fetcher.get(entry["offset"], entry["offset"] + entry["size"]), out_dir / f"{name}.npy", args.size)
+                data = fetcher.get_resumable(entry["offset"], entry["offset"] + entry["size"])
+                if data[:4] not in TIFF_MAGIC:
+                    raise ValueError("no DNG at the indexed position: the archive has changed, rebuild with `prepare_fivek.py index`")
+                raw_to_cache(data, out_dir / f"{name}.npy", args.size)
             return name, None
         except Exception as exc:  # keep going; report at the end
             return name, f"{type(exc).__name__}: {exc}"
 
+    start = time.perf_counter()
     run_pool(todo, worker, args.workers, "RAW -> linear 512 px")
+    seconds = time.perf_counter() - start
+    if megabytes and seconds > 0:
+        rate = megabytes / seconds
+        left = sum(index[n]["size"] for n in pending[len(todo) :]) / 1e6
+        rest = f"; the remaining {left / 1e3:.1f} GB would take about {left / rate / 3600:.1f} h at this rate" if left else ""
+        print(f"{megabytes:.0f} MB in {seconds:.0f} s = {rate:.2f} MB/s with {args.workers} connections{rest}")
+    report_cached(root)
 
 
 def cmd_expert(args) -> None:
     root = Path(args.out)
     out_dir = root / f"expert_{args.expert}_512"
     out_dir.mkdir(parents=True, exist_ok=True)
+    seed(root)
     splits_path = root / "raw_512" / "splits.json"
     if not splits_path.exists():
         raise SystemExit(f"{splits_path} not found: run the `index` or `raw` step first")
@@ -280,10 +354,12 @@ def cmd_expert(args) -> None:
     pending = [n for n in names if not (out_dir / f"{n}.png").exists()]
     todo = pending[: args.limit] if args.limit else pending
     print(f"{len(names) - len(pending)} of {len(names)} already cached; converting {len(todo)} now (about {len(todo) * 0.032:.1f} GB to download)")
+    if args.dry_run:
+        return preview(todo)
 
     def worker(name: str):
         try:
-            data = RangeFetcher(EXPERT_URL.format(expert=args.expert, name=name)).get()
+            data = RangeFetcher(EXPERT_URL.format(expert=args.expert, name=name)).get_resumable()
             expert_to_cache(data, out_dir / f"{name}.png", args.size)
             return name, None
         except Exception as exc:
@@ -305,10 +381,11 @@ def main() -> None:
         if name != "index":
             p.add_argument("--limit", type=int, default=0, help="convert at most N photos this run")
             p.add_argument("--names", nargs="+", help="only these photos, e.g. a0001-jmac_DSC1459")
-            p.add_argument("--workers", type=int, default=4)
+            p.add_argument("--workers", type=int, default=8, help="parallel connections; 8 measured best against the MIT server")
+            p.add_argument("--dry-run", action="store_true", help="show what would be fetched, fetch nothing")
         if name == "expert":
             p.add_argument("--expert", default="c", choices=list("abcde"))
-            p.add_argument("--splits", nargs="+", default=["val", "test"], choices=["train", "val", "test"])
+            p.add_argument("--splits", nargs="+", default=["test"], choices=["train", "val", "test"])
     args = parser.parse_args()
     args.func(args)
 
