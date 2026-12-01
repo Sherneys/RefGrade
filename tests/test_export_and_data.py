@@ -1,4 +1,5 @@
 import csv
+import argparse
 import importlib.util
 import io
 import json
@@ -144,3 +145,57 @@ def test_remote_tar_index_reads_only_headers(tmp_path):
     for name, data in payloads.items():
         entry = index[Path(name).stem]
         assert blob[entry["offset"] : entry["offset"] + entry["size"]] == data
+
+
+def _prepare_module():
+    spec = importlib.util.spec_from_file_location("prepare_fivek", Path(__file__).parents[1] / "scripts" / "prepare_fivek.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_fivek_index_and_split_ship_with_the_project(tmp_path):
+    prepare = _prepare_module()
+    prepare.seed(tmp_path)
+    index = json.loads((tmp_path / "index.json").read_text())
+    splits = json.loads((tmp_path / "raw_512" / "splits.json").read_text())
+    assert len(index) == 5000
+    assert [len(splits[k]) for k in ("train", "val", "test")] == [4000, 500, 500]
+    assert splits == make_splits(sorted(index))  # the shipped split is the reproducible one
+    (tmp_path / "index.json").write_text("{}")
+    prepare.seed(tmp_path)
+    assert (tmp_path / "index.json").read_text() == "{}"  # a folder's own files are never overwritten
+
+
+def test_fivek_raw_fetches_test_photos_first_and_rejects_a_stale_index(tmp_path, monkeypatch, capsys):
+    prepare = _prepare_module()
+    payload = {"data": b"II*\x00" + bytes(64)}
+
+    class FakeFetcher:
+        def __init__(self, url):
+            pass
+
+        def get_resumable(self, start, end):
+            return payload["data"]
+
+    monkeypatch.setattr(prepare, "RangeFetcher", FakeFetcher)
+    monkeypatch.setattr(prepare, "raw_to_cache", lambda dng, out_path, size: np.save(out_path, np.zeros((2, 2, 3), np.float16)))
+    args = argparse.Namespace(out=str(tmp_path), source=prepare.TAR_URL, names=None, limit=5, workers=2, size=512, dry_run=False)
+    cached = lambda: sorted(p.stem for p in (tmp_path / "raw_512").glob("*.npy"))  # noqa: E731
+
+    prepare.cmd_raw(argparse.Namespace(**{**vars(args), "dry_run": True}))
+    assert cached() == [] and "nothing fetched" in capsys.readouterr().out
+
+    prepare.cmd_raw(args)
+    splits = json.loads((tmp_path / "raw_512" / "splits.json").read_text())
+    assert cached() == splits["test"][:5]
+    out = capsys.readouterr().out
+    assert "test 5/500, val 0/500, train 0/4000" in out and "MB/s with 2 connections" in out
+
+    names = splits["train"][:3] + splits["val"][:2] + splits["test"][:2]
+    assert prepare.by_split(tmp_path, sorted(names)) == splits["test"][:2] + splits["val"][:2] + splits["train"][:3]
+
+    payload["data"] = b"<html>not a photo</html>"  # what a changed archive would return
+    prepare.cmd_raw(args)
+    out = capsys.readouterr().out
+    assert "5 failed" in out and "rebuild" in out and len(cached()) == 5

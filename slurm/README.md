@@ -54,6 +54,18 @@ cd ~/RefGrade
 Wait for each of steps 1 to 5 to finish before the next. Steps 6 and 7 can run
 at the same time if nobody else in your lab has a job running.
 
+**Step 3 tells you how long the download will take.** Its log ends with the
+measured download rate and an estimate for the remaining photos. From a home
+connection the MIT server gave about 1 MB/s, which would mean about 14 hours
+for the 49 GB of RAW photos and several resubmissions of step 4; the cluster's
+own connection has not been measured yet.
+
+The download needs no indexing step: the archive's table of contents and the
+train/val/test split come with the project. RAW photos arrive test split
+first, then val, then train, and the log ends with a count per split, such as
+`RAW photos cached: test 500/500, val 500/500, train 1830/4000`. Expert C's
+edits are fetched for the 500 test photos only (16 GB), which is all T2 uses.
+
 The time limits are ceilings, not estimates; nothing has been timed on this
 machine yet. A shorter honest limit starts sooner, and any limit can be
 overridden when submitting, for example `sbatch --time=01:00:00 slurm/train.sbatch`.
@@ -120,7 +132,7 @@ rsync -av <you>@161.200.93.55:RefGrade/runs <you>@161.200.93.55:RefGrade/results
 common.sh             paths, caches and thread count; sourced by every job
 setup_venv.sbatch     uv sync into lab scratch, from uv.lock
 check_gpu.sbatch      PyTorch sees the B200; the test suite passes there
-prepare_fivek.sbatch  scripts/prepare_fivek.py: index, raw, expert
+prepare_fivek.sbatch  scripts/prepare_fivek.py: raw, then expert
 train.sbatch          scripts/train_m2.py with --resume true
 evaluate.sbatch       scripts/evaluate.py t1 and t2
 logs/                 job output

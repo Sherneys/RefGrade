@@ -26,9 +26,9 @@ Project brief: [RefGrade_Project.pdf](RefGrade_Project.pdf)
 | B0 Reinhard, M1 optimiser | done, tested |
 | M2 network, training script, A1 / A2 | code done and smoke-tested; **not trained yet** |
 | Preprocessing P1 (Gaussian pyramid, Lab) and P2 (sensor noise, bilateral filter) | done, tested |
-| Metrics (ΔE00, PSNR, SSIM, LPIPS, θ-MAE), evaluation script, heatmap | done; smoke-tested on sample photos only |
+| Metrics (ΔE00, PSNR, SSIM, LPIPS, θ-MAE), evaluation script, heatmap | done; T1 and T2 run end to end on a 20-photo FiveK pilot. LPIPS not exercised yet |
 | Lightroom `.xmp` export, CLI, live demo | done; the preset has not been opened in Lightroom yet |
-| MIT-Adobe FiveK | preparation script written; **nothing downloaded yet** |
+| MIT-Adobe FiveK | archive indexed, splits fixed, 20 RAW photos + 4 Expert C edits converted and checked; **full download pending** |
 
 ## Setup
 
@@ -101,23 +101,34 @@ with HTTP range requests, fetches one DNG at a time, demosaics to linear RGB,
 shrinks to 512 px with a Gaussian pyramid (P1) and keeps only that copy (about
 1 MB per photo, 5 GB in total). It can be stopped and resumed.
 
+The archive's table of contents and the 4,000 / 500 / 500 split by photo ship
+with the project (`scripts/fivek_index.json`, `scripts/fivek_splits.json`) and
+are copied into the dataset folder on first use, so every machine and every team
+member works on the same photos. What remains is the download itself:
+
 ```bash
-uv run python scripts/prepare_fivek.py index
+uv run python scripts/prepare_fivek.py raw
 ```
 
 ```bash
-uv run python scripts/prepare_fivek.py raw --limit 20
+uv run python scripts/prepare_fivek.py expert
 ```
 
-```bash
-uv run python scripts/prepare_fivek.py expert --splits val test
-```
+`raw` converts every photo not yet cached, test split first, then val, then
+train, so an unfinished download is already usable; it ends with its download
+rate and a count per split. `expert` fetches Expert C's edits for the 500 test
+photos, which is all T2 needs (about 32 MB each, 16 GB of transfer), and keeps
+512 px sRGB copies. Add `--limit N` or `--names ...` for a part, and `--dry-run`
+to see what a command would fetch.
 
-Drop `--limit` for the full set. The `expert` step fetches Expert C's edits
-(about 32 MB each, so about 32 GB of transfer for the 1,000 val + test photos)
-and keeps 512 px sRGB copies. The 4,000 / 500 / 500 split is fixed by photo in
-`data/fivek/raw_512/splits.json`. The dataset ships with its own licence files;
-read them before using it.
+The MIT server is slow and drops connections. Measured from a home connection on
+1 Dec 2026: 0.2 to 0.6 MB/s on one connection and about 1 MB/s in total on
+eight, the default; sixteen was no better. At 1 MB/s the RAW set takes about
+14 hours and the Expert C test edits about 4.5. Both steps retry and resume. A
+Hugging Face mirror was no faster from the same connection, and its schema lists
+image columns, not RAW files. The department cluster is the better place to run the
+download ([slurm/](slurm/README.md)); its speed has not been measured yet. The
+dataset ships with its own licence files; read them before using it.
 
 Every script also accepts a plain folder of images in place of the FiveK cache,
 which is how the smoke tests run.
@@ -180,7 +191,7 @@ refgrade/
 scripts/         prepare_fivek.py, train_m2.py, evaluate.py
 slurm/           job scripts for the department's DGX B200
 app/demo.py      live demo
-tests/           44 tests
+tests/           46 tests
 ```
 
 ## Early finding to plan around
@@ -191,6 +202,11 @@ another scene, both classical methods scored **worse than not editing at all**:
 weight rises from 0.002 to 0.1. They match the reference's statistics, and those
 mix the look with the scene's content. When source and reference are the same
 scene, M1 recovers the look well (ΔE00 from 10.8 down to about 0.8).
+
+The 20-photo FiveK pilot points the same way, on far too few cases to be a
+result: on T1 (8 cases) no edit scored 7.5, B0 22.7 and M1 20.4; on T2 (2 pairs)
+no edit scored 13.3, B0 10.3 and M1 11.9, so the classical methods did help when
+the reference carried Expert C's consistent style.
 
 Two things follow. T1 pairs random photos, so B0 and M1 may land below the
 "no edit" row there, which is the content-mismatch limitation from slide 11
