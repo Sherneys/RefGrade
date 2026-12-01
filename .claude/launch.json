@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "refgrade-demo",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["app/demo.py", "--port", "7860"],
+      "port": 7860
+    }
+  ]
+}
