@@ -1,0 +1,4 @@
+# Job logs land here. The folder has to exist before a job is submitted,
+# because SLURM does not create it.
+*
+!.gitignore

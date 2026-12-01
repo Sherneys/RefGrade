@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# datasets, caches, checkpoints and generated outputs
+data/
+runs/
+outputs/
+*.pt
+*.ckpt
