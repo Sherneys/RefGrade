@@ -3,9 +3,11 @@ and a Lightroom preset.
 
     uv run python app/demo.py            # then open http://127.0.0.1:7860
 
-If ``scripts/make_demo_pairs.py`` has been run, its pairs appear under the
-upload boxes as one-click examples, each with its ground truth and a note on
-how often M2 gets that kind of look right.
+Prepared pairs appear under the upload boxes as one-click examples, each with
+its ground truth and a note on how often M2 gets that kind of look right. Four
+pairs made from our own photos ship in ``app/examples``. Pairs written by
+``scripts/make_demo_pairs.py`` (from the FiveK test photos, or from your own)
+are listed as further groups when their folders exist.
 """
 
 from __future__ import annotations
@@ -28,11 +30,19 @@ from refgrade.preprocess import pyramid_downsample
 from refgrade.xmp import save_xmp
 
 MAX_SIDE = 2048  # keep the demo responsive on large uploads
+EXAMPLE_FOLDERS = ("app/examples", "data/demo_pairs_own", "data/demo_pairs")  # shipped, then the two made locally
+GROUP_LABELS = {  # the "photos" field of pairs.json -> heading of that group
+    "own photos": "Prepared pairs: our own photos, already edited (the model never saw them)",
+    "FiveK test photos": "Prepared pairs: FiveK test photos, RAW copies (the model never saw them)",
+}
 
 
-def build(checkpoint: Path, device: torch.device, examples: Path | None = None) -> gr.Blocks:
+def build(checkpoint: Path, device: torch.device, examples: list[Path] = ()) -> gr.Blocks:
     model = load_model(checkpoint, device) if checkpoint.exists() else None
-    pairs = json.loads((examples / "pairs.json").read_text()) if examples and (examples / "pairs.json").exists() else []
+    groups = [(folder, json.loads((folder / "pairs.json").read_text())) for folder in examples if (folder / "pairs.json").exists()]
+    groups = [(folder, pairs) for folder, pairs in groups if pairs]
+    labels = [GROUP_LABELS.get(pairs[0].get("photos"), f"Prepared pairs from {folder}") for folder, pairs in groups]
+    labels = [label if labels.count(label) == 1 else f"{label}, in {folder}" for label, (folder, _) in zip(labels, groups)]
     choices = [(label, key) for key, label in METHOD_LABELS.items() if model is not None or key not in ("m2", "a2")]
 
     def run(source: Image.Image | None, reference: Image.Image | None, method: str):
@@ -54,14 +64,15 @@ def build(checkpoint: Path, device: torch.device, examples: Path | None = None) 
         with gr.Row():
             source = gr.Image(label="Your photo", type="pil", height=320)
             reference = gr.Image(label="Reference (the look you want)", type="pil", height=320)
-        if pairs:  # created now so an example can fill them, shown further down
+        if groups:  # created now so an example can fill them, shown further down
             truth = gr.Image(label="Ground truth of a prepared pair: what the edit should look like", height=420, interactive=False, render=False)
             about = gr.Textbox(label="About this prepared pair", lines=4, interactive=False, render=False)
+        for label, (folder, pairs) in zip(labels, groups):
             gr.Examples(
-                examples=[[str(examples / p["source"]), str(examples / p["reference"]), str(examples / p["target"]), p["about"]] for p in pairs],
+                examples=[[str(folder / p["source"]), str(folder / p["reference"]), str(folder / p["target"]), p["about"]] for p in pairs],
                 inputs=[source, reference, truth, about],
                 example_labels=[p["title"] for p in pairs],
-                label="Prepared pairs from the test photos (the model never saw them)",
+                label=label,
             )
         method = gr.Radio(choices, value="m2" if model is not None else "m1", label="Estimator")
         if model is None:
@@ -70,13 +81,13 @@ def build(checkpoint: Path, device: torch.device, examples: Path | None = None) 
         status = gr.Markdown()
         with gr.Row():
             edited = gr.Image(label="Edited photo", height=420)
-            if pairs:
+            if groups:
                 truth.render()
         with gr.Row():
             sliders = gr.Dataframe(headers=["Slider", "Lightroom value"], label="Recovered sliders (non-zero)", interactive=False)
             with gr.Column():
                 preset = gr.File(label="Lightroom preset (.xmp)")
-                if pairs:
+                if groups:
                     about.render()
         button.click(run, [source, reference, method], [edited, sliders, preset, status])
     return demo
@@ -87,6 +98,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", default="runs/m2_full/best.pt")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--port", type=int, default=7860)
-    parser.add_argument("--examples", default="data/demo_pairs", help="folder written by scripts/make_demo_pairs.py")
+    root = Path(__file__).parents[1]  # the default folders are found from any working directory
+    parser.add_argument("--examples", nargs="*", default=[str(root / f) for f in EXAMPLE_FOLDERS], help="folders of prepared pairs, one group each")
     args = parser.parse_args()
-    build(Path(args.checkpoint), pick_device(args.device), Path(args.examples)).launch(server_name="127.0.0.1", server_port=args.port)
+    build(Path(args.checkpoint), pick_device(args.device), [Path(f) for f in args.examples]).launch(server_name="127.0.0.1", server_port=args.port)

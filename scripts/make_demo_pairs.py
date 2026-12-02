@@ -2,8 +2,9 @@
 success rate, so nothing shown live is a surprise.
 
     uv run python scripts/make_demo_pairs.py
+    uv run python scripts/make_demo_pairs.py --photos ~/Pictures/trip --skip IMG_0012 IMG_0031
 
-Two kinds of pair, all from the test photos M2 never saw:
+Two kinds of pair, all from photos M2 never saw:
 
     named looks   a look with a few sliders set by hand ("cool and dark") is
                   applied to photo B to make the reference. The true sliders
@@ -20,13 +21,26 @@ target) plus ``pairs.json``, which ``app/demo.py`` loads as one-click examples.
 Before a pair is recorded it is run once more through the demo's own path
 (8-bit PNG in, sliders out), and that score is the one stored.
 
-The folder defaults to ``data/demo_pairs``, which git ignores: the pairs are
-MIT-Adobe FiveK photos.
+The named looks are built from the FiveK test photos unless ``--photos`` names
+a folder of your own photos (JPEG, PNG, TIFF or RAW). Every photo in that
+folder may be drawn except those listed after ``--skip``; nothing is written
+there, and the copies saved here are 512 px with no camera data. Own photos are
+finished pictures, not RAW copies, which is how the demo is really used and is
+harder for M2. With ``--photos`` only the named looks are written; the Expert C
+pairs belong to the FiveK set.
+
+The pairs go to ``data/demo_pairs`` (FiveK) or ``data/demo_pairs_own``
+(``--photos``); the demo lists each folder that exists as a group. Git ignores
+``data/``: pairs made from FiveK are MIT-Adobe FiveK photos, and your own
+photos stay private unless you decide otherwise. The four pairs that ship with
+the repository in ``app/examples`` were written with ``--out app/examples``
+from photos we are free to publish.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import random
 import sys
@@ -69,14 +83,26 @@ def main() -> None:
     parser.add_argument("--expert", default="data/fivek_test/expert_c_512")
     parser.add_argument("--results", default="results/main")
     parser.add_argument("--m2", default="runs/m2_full/best.pt")
-    parser.add_argument("--out", default="data/demo_pairs")
+    parser.add_argument("--out", default=None, help="default data/demo_pairs, or data/demo_pairs_own with --photos")
     parser.add_argument("--tries", type=int, default=30, help="random photo pairs each named look is tried on")
+    parser.add_argument("--photos", default=None, help="a folder of your own photos to build the named looks from, in place of the FiveK test photos")
+    parser.add_argument("--skip", nargs="*", default=[], help="with --photos: file names without extension to leave out, such as photos of people")
     args = parser.parse_args()
 
-    store = PhotoStore(args.data)
-    names = [n for n in load_or_make_splits(store.root, store.names)["test"] if n in store.paths]
+    if args.photos:  # every photo in the folder; no split file is written there
+        store = PhotoStore(Path(args.photos).expanduser())
+        unknown = sorted(set(args.skip) - set(store.names))
+        if unknown:  # a skip that matches nothing would let that photo through unnoticed
+            raise SystemExit(f"--skip names not found in {store.root}: {', '.join(unknown)}")
+        names = [n for n in store.names if n not in set(args.skip)]
+        origin, note = "own photos", f"Our own photos, already edited ({len(names)} to draw from). "
+    else:
+        store = PhotoStore(args.data)
+        names = [n for n in load_or_make_splits(store.root, store.names)["test"] if n in store.paths]
+        origin, note = "FiveK test photos", ""
+    load = functools.lru_cache(maxsize=None)(lambda name: store.load(name)[None])  # a 26 MP JPEG takes over a second to open
     model = load_model(args.m2, "cpu")
-    out = Path(args.out)
+    out = Path(args.out or ("data/demo_pairs_own" if args.photos else "data/demo_pairs"))
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(0)
     combos = [tuple(rng.sample(range(len(names)), 2)) for _ in range(args.tries)]
@@ -95,7 +121,7 @@ def main() -> None:
         before = float(mean_delta_e(neutral_render(linear), shown_target))
         after = float(mean_delta_e(edited, shown_target))
         answer = describe(theta[0], [n for n in S.NAMES if truth[S.INDEX[n]] != 0]) if truth is not None else describe(theta[0], [S.NAMES[i] for i in torch.argsort(-S.normalise(theta[0]).abs())[:3]])
-        pairs.append({"title": title, "about": about, **files, "true_sliders": None if truth is None else describe(truth),
+        pairs.append({"title": title, "about": about, "photos": origin, **files, "true_sliders": None if truth is None else describe(truth),
                       "m2_answer": answer, "dE00_unedited": round(before, 2), "dE00_after_m2": round(after, 2)})
         print(f"{title}\n   {about}\n   M2 answers: {answer}\n   ΔE00 to the target: {before:.1f} unedited, {after:.1f} after M2\n")
 
@@ -103,26 +129,31 @@ def main() -> None:
     for title, values in LOOKS.items():
         theta = S.from_dict(values)[None]
         active = theta[0] != 0
-        gains, errors = [], []
+        before, after, errors = [], [], []
         for a, b in combos:
-            photo_a, photo_b = store.load(names[a])[None], store.load(names[b])[None]
+            photo_a, photo_b = load(names[a]), load(names[b])
             target = render(photo_a, theta)
             edited, answer = apply("m2", photo_a, render(photo_b, theta), model)
-            gains.append(float(mean_delta_e(neutral_render(photo_a), target)) - float(mean_delta_e(edited, target)))
+            before.append(float(mean_delta_e(neutral_render(photo_a), target)))
+            after.append(float(mean_delta_e(edited, target)))
             errors.append(float((S.normalise(answer[0]) - S.normalise(theta[0])).abs()[active].mean()))
-        gains = np.array(gains)
+        before, after = np.array(before), np.array(after)
         a, b = combos[int(np.argsort(errors)[len(errors) // 2])]  # the try with the median slider error
-        photo_a, photo_b = store.load(names[a])[None], store.load(names[b])[None]
-        wins = int((gains > 0).sum())
-        about = (f"True sliders: {describe(theta[0])}. Tried on {len(gains)} random photo pairs: M2 was closer to the target than "
+        photo_a, photo_b = load(names[a]), load(names[b])
+        wins = int((after < before).sum())
+        print(f"{title}: over {len(combos)} tries, mean ΔE00 {before.mean():.2f} unedited, {after.mean():.2f} after M2; M2 closer in {wins}")
+        about = (f"{note}True sliders: {describe(theta[0])}. Tried on {len(combos)} random photo pairs: M2 was closer to the target than "
                  f"the unedited photo in {wins}. This pair has the median slider error of those tries.")
         record(title.lower().replace(",", "").replace(" ", "_"), title, neutral_render(photo_a), render(photo_b, theta), render(photo_a, theta), about, theta[0])
 
     # ---- Expert C: the largest gain and the largest loss on T2 --------------
-    scores = read_scores(Path(args.results) / "t2")
-    gain = scores["none"]["dE00"] - scores["m2"]["dE00"]
-    expert = ExpertPairs(store, args.expert, names)
-    for title, order in (("Expert C, M2's best pair", np.argsort(-gain)), ("Expert C, M2's worst pair", np.argsort(gain))):
+    order = []
+    if not args.photos:
+        scores = read_scores(Path(args.results) / "t2")
+        gain = scores["none"]["dE00"] - scores["m2"]["dE00"]
+        expert = ExpertPairs(store, args.expert, names)
+        order = [("Expert C, M2's best pair", np.argsort(-gain)), ("Expert C, M2's worst pair", np.argsort(gain))]
+    for title, order in order:
         for i in order:
             item = expert[int(i)]
             linear, target = item["linear"][None], item["target"][None]

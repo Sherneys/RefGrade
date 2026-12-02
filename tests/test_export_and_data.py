@@ -245,8 +245,8 @@ def test_combined_table_adds_the_l2_models_as_a3_and_checks_the_cases_match(tmp_
         combine_results.combine(tmp_path / "base", tmp_path / "other", tmp_path / "out2", "t1")
 
 
-def _load_script(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / "scripts" / f"{name}.py")
+def _load_script(name, folder="scripts"):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / folder / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -289,3 +289,58 @@ def test_demo_pair_slider_text_is_in_lightroom_units():
     assert pairs.describe(torch.zeros(len(S.NAMES))) == "no change"
     nearly_zero = S.from_dict({"exposure": -0.001})
     assert pairs.describe(nearly_zero, ["exposure", "contrast"]) == "Exposure +0.00 EV, Contrast +0"
+
+
+def test_demo_pairs_from_own_photos_skip_named_files_and_leave_the_folder_alone(tmp_path, monkeypatch):
+    from refgrade.model import RefGradeNet, save_checkpoint
+
+    pairs = _load_script("make_demo_pairs")
+    photos = tmp_path / "trip"
+    photos.mkdir()
+    rng = np.random.default_rng(0)
+    for i in range(5):
+        Image.fromarray(rng.integers(0, 255, (48, 64, 3), dtype=np.uint8)).save(photos / f"photo-{i}.jpg")
+    save_checkpoint(tmp_path / "m2.pt", RefGradeNet(pretrained=False), epoch=1)
+    base = ["make_demo_pairs.py", "--photos", str(photos), "--m2", str(tmp_path / "m2.pt"), "--out", str(tmp_path / "pairs"), "--tries", "3"]
+
+    monkeypatch.setattr(sys, "argv", base + ["--skip", "photo-4"])
+    pairs.main()
+    written = json.loads((tmp_path / "pairs" / "pairs.json").read_text())
+    assert [p["photos"] for p in written] == ["own photos"] * len(pairs.LOOKS)  # the named looks only, no Expert C pairs
+    assert all("4 to draw from" in p["about"] for p in written)  # five photos, one skipped
+    assert all((tmp_path / "pairs" / p[kind]).exists() for p in written for kind in ("source", "reference", "target"))
+    assert sorted(f.name for f in photos.iterdir()) == [f"photo-{i}.jpg" for i in range(5)]  # nothing is written beside the photos
+
+    # A skip that matches no file would let that photo through unnoticed, so it stops.
+    monkeypatch.setattr(sys, "argv", base + ["--skip", "photo-3 photo-4"])
+    with pytest.raises(SystemExit, match="photo-3 photo-4"):
+        pairs.main()
+
+
+def test_demo_lists_each_folder_of_prepared_pairs_as_its_own_group(tmp_path):
+    gr = pytest.importorskip("gradio")
+    demo = _load_script("demo", folder="app")
+    for name, photos in (("own", "own photos"), ("fivek", "FiveK test photos")):
+        (tmp_path / name).mkdir()
+        Image.new("RGB", (32, 24), "gray").save(tmp_path / name / "a.png")
+        pair = {"title": "A look", "about": "note", "photos": photos, "source": "a.png", "reference": "a.png", "target": "a.png"}
+        (tmp_path / name / "pairs.json").write_text(json.dumps([pair]))
+    blocks = demo.build(tmp_path / "no_weights.pt", torch.device("cpu"), [tmp_path / "own", tmp_path / "fivek", tmp_path / "absent"])
+    labels = [block.label for block in blocks.blocks.values() if isinstance(block, gr.Dataset)]
+    assert labels == [demo.GROUP_LABELS["own photos"], demo.GROUP_LABELS["FiveK test photos"]]  # a missing folder is simply not listed
+
+
+def test_shipped_demo_examples_are_complete_and_only_our_own_photos():
+    """app/examples is tracked by git in a public repository: FiveK pairs, files
+    with camera data, or a pairs.json naming the original files must not land there."""
+    folder = Path(__file__).parents[1] / "app" / "examples"
+    text = (folder / "pairs.json").read_text()
+    pairs = json.loads(text)
+    assert len(pairs) == 4 and {p["photos"] for p in pairs} == {"own photos"}
+    listed = {p[kind] for p in pairs for kind in ("source", "reference", "target")}
+    assert listed == {f.name for f in folder.iterdir()} - {"pairs.json"}  # every file is listed, every listed file exists
+    for name in listed:
+        with Image.open(folder / name) as image:
+            assert max(image.size) <= 512 and not image.getexif() and not image.info, name
+    assert "/" not in "".join(listed) and "Users" not in text
+
