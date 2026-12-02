@@ -7,7 +7,8 @@ T2 (FiveK expert edits: reference = expert's edit of another photo):
     uv run python scripts/evaluate.py t2 --data data/fivek/raw_512 --expert data/fivek/expert_c_512 --m2 runs/m2_full/best.pt
 
 Outputs in ``--out``: ``summary.md`` (the table for the slides), ``per_image.csv``,
-and for T1 ``per_slider_mae.csv`` plus ``per_slider_mae.png`` (the heatmap).
+and for T1 ``per_slider_mae.csv`` plus ``per_slider_mae.png`` (the heatmap) and
+``per_slider_corr.csv`` (correlation of each predicted slider with its true value).
 Methods whose checkpoint is missing are skipped.
 """
 
@@ -109,6 +110,7 @@ def main() -> None:
 
     records: list[dict] = []
     slider_error = {m: [] for m in methods}
+    slider_values = {m: [] for m in methods}  # (predicted, true), normalised
     index = 0
     for batch in tqdm(batches(args, store, names, device), desc=f"{args.test} on {len(names)} photos"):
         n = batch["linear"].shape[0]
@@ -126,6 +128,7 @@ def main() -> None:
             if theta is not None and "theta" in batch:
                 err = theta_abs_error(theta, batch["theta"]).cpu()
                 slider_error[row].append(err)
+                slider_values[row].append((S.normalise(theta).cpu(), S.normalise(batch["theta"]).cpu()))
                 scores["theta_MAE"] = err.mean(-1)
             for i in range(n):
                 records.append({"image": index + i, "method": row, "seconds": seconds, **{k: float(v[i]) for k, v in scores.items()}})
@@ -169,6 +172,17 @@ def main() -> None:
             writer.writerow(["method", *S.NAMES])
             for m, values in zip(rows, table.tolist()):
                 writer.writerow([m, *(f"{v:.4f}" for v in values)])
+        # theta-MAE rewards answering zero, because half of the true values are
+        # zero. Correlation asks the other question: does the prediction move
+        # with the truth at all? Blank where a method's output never changes.
+        with (out / "per_slider_corr.csv").open("w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["method", *S.NAMES])
+            for m in rows:
+                pred, true = (torch.cat(part) for part in zip(*slider_values[m]))
+                pred, true = pred - pred.mean(0), true - true.mean(0)
+                corr = (pred * true).sum(0) / (pred.norm(dim=0) * true.norm(dim=0))
+                writer.writerow([m, *("" if pred[:, i].abs().max() < 1e-3 else f"{corr[i]:.3f}" for i in range(S.NUM_SLIDERS))])
         fig, ax = plt.subplots(figsize=(13, 0.6 * len(rows) + 2.2))
         im = ax.imshow(table.numpy(), cmap="magma", aspect="auto", vmin=0)
         ax.set_xticks(range(S.NUM_SLIDERS), S.NAMES, rotation=60, ha="right")

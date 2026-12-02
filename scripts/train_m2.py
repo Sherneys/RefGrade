@@ -5,12 +5,16 @@
 
 Loss (``--loss full``):
 
-    L = L1(theta', theta) + lambda_image * L1_Lab(E(I; theta'), E(I; theta)) + lambda_hist * L_hist
+    L = L_theta(theta', theta) + lambda_image * L1_Lab(E(I; theta'), E(I; theta)) + lambda_hist * L_hist
 
 Several different theta give the same look, so the theta term alone punishes
 valid answers; the two image terms judge the *rendered result* instead, which
 is possible only because the edit pipeline is differentiable.
 ``--loss theta_only`` drops them (ablation A1).
+
+L_theta is L1, as in the brief. ``--theta-loss l2`` (or ``huber``) swaps it: L1
+settles on the median slider value, which is zero for a slider that is left
+alone half of the time, and that is how the first A1 run collapsed to "no edit".
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from tqdm import tqdm
 
 from refgrade.api import pick_device
 from refgrade.data import PhotoStore, SyntheticTriplets, load_or_make_splits, render_triplets
-from refgrade.losses import downsample_for_stats, lab_l1, style_loss, style_stats, theta_l1
+from refgrade.losses import downsample_for_stats, lab_l1, style_loss, style_stats, theta_l1, theta_loss
 from refgrade.metrics import mean_delta_e
 from refgrade.model import RefGradeNet, save_checkpoint
 from refgrade.pipeline import render
@@ -40,6 +44,7 @@ class TrainConfig:
     data: str = "data/fivek/raw_512"  # folder of photos (FiveK cache or any images)
     out: str = "runs/m2_full"
     loss: str = "full"  # full | theta_only
+    theta_loss: str = "l1"  # l1 | l2 | huber: how the slider error is penalised
     epochs: int = 30
     batch_size: int = 32
     lr_head: float = 1e-4
@@ -68,7 +73,7 @@ def parse_args() -> TrainConfig:
 
 
 def compute_loss(cfg: TrainConfig, pred: torch.Tensor, batch: dict) -> tuple[torch.Tensor, dict]:
-    parts = {"theta": theta_l1(pred, batch["theta"]).mean()}
+    parts = {"theta": theta_loss(pred, batch["theta"], cfg.theta_loss).mean()}
     loss = parts["theta"]
     if cfg.loss == "full":
         rendered = render(batch["linear"], pred)

@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from refgrade.losses import histogram_distance, soft_histogram, style_loss, style_stats
@@ -35,3 +36,29 @@ def test_style_loss_gradient_points_towards_the_reference(photos):
     style_loss(style_stats(render(photos, theta)), target).sum().backward()
     assert (theta.grad[:, S.INDEX["exposure"]] < 0).all()  # descending raises exposure
     assert (theta.grad[:, S.INDEX["temperature"]] < 0).all()
+
+
+def test_theta_loss_variants_and_why_l1_sticks_at_zero():
+    from refgrade import sliders as S
+    from refgrade.losses import theta_l1, theta_loss
+
+    torch.manual_seed(0)
+    limits = S.limits()
+    target = S.sample_theta(4000)  # half of all values are exactly zero
+    zero = torch.zeros_like(target)
+    assert torch.allclose(theta_loss(zero, target, "l1"), theta_l1(zero, target))
+    assert torch.allclose(theta_loss(zero, target, "l2"), S.normalise(target).square().mean(-1))
+    small = torch.full_like(target, 0.1) * limits
+    assert torch.allclose(theta_loss(small, zero, "huber", delta=0.25), torch.full((4000,), 0.5 * 0.1**2))  # quadratic inside delta
+    big = torch.full_like(target, 0.8) * limits
+    assert torch.allclose(theta_loss(big, zero, "huber", delta=0.25), torch.full((4000,), 0.25 * (0.8 - 0.125)))  # linear outside
+    with pytest.raises(ValueError):
+        theta_loss(zero, target, "l3")
+
+    # One slider whose true value is +0.6 whenever it is used and 0 otherwise.
+    # The best constant answer under l1 is 0 (the median); under l2 it is the mean.
+    truth = torch.zeros(1000, S.NUM_SLIDERS)
+    truth[:400, 0] = 0.6 * limits[0]
+    guesses = torch.linspace(0, 0.6, 61)
+    best = {kind: float(guesses[torch.stack([theta_loss(torch.zeros_like(truth).index_fill(1, torch.tensor([0]), float(g) * float(limits[0])), truth, kind).mean() for g in guesses]).argmin()]) for kind in ("l1", "l2")}
+    assert best["l1"] == 0.0 and abs(best["l2"] - 0.24) < 0.011
