@@ -1,0 +1,50 @@
+[
+ {
+  "title": "Cool and dark",
+  "about": "Our own photos, already edited (29 to draw from). True sliders: Exposure -0.70 EV, Temperature -50, Contrast +40. Tried on 30 random photo pairs: M2 was closer to the target than the unedited photo in 19. This pair has the median slider error of those tries.",
+  "photos": "own photos",
+  "source": "01_cool_and_dark_source.png",
+  "reference": "01_cool_and_dark_reference.png",
+  "target": "01_cool_and_dark_target.png",
+  "true_sliders": "Exposure -0.70 EV, Temperature -50, Contrast +40",
+  "m2_answer": "Exposure -0.32 EV, Temperature -4, Contrast +13",
+  "dE00_unedited": 10.16,
+  "dE00_after_m2": 5.79
+ },
+ {
+  "title": "Faded",
+  "about": "Our own photos, already edited (29 to draw from). True sliders: Contrast -40, Blacks +50, Saturation -60. Tried on 30 random photo pairs: M2 was closer to the target than the unedited photo in 17. This pair has the median slider error of those tries.",
+  "photos": "own photos",
+  "source": "02_faded_source.png",
+  "reference": "02_faded_reference.png",
+  "target": "02_faded_target.png",
+  "true_sliders": "Contrast -40, Blacks +50, Saturation -60",
+  "m2_answer": "Contrast +22, Blacks -1, Saturation -58",
+  "dE00_unedited": 7.52,
+  "dE00_after_m2": 5.78
+ },
+ {
+  "title": "Warm and bright",
+  "about": "Our own photos, already edited (29 to draw from). True sliders: Exposure +0.70 EV, Temperature +50, Saturation +30. Tried on 30 random photo pairs: M2 was closer to the target than the unedited photo in 27. This pair has the median slider error of those tries.",
+  "photos": "own photos",
+  "source": "03_warm_and_bright_source.png",
+  "reference": "03_warm_and_bright_reference.png",
+  "target": "03_warm_and_bright_target.png",
+  "true_sliders": "Exposure +0.70 EV, Temperature +50, Saturation +30",
+  "m2_answer": "Exposure +1.14 EV, Temperature +7, Saturation +48",
+  "dE00_unedited": 8.06,
+  "dE00_after_m2": 6.17
+ },
+ {
+  "title": "Teal and orange, HSL only",
+  "about": "Our own photos, already edited (29 to draw from). True sliders: Green hue +60, Blue hue -80, Orange sat. +60, Blue sat. +50. Tried on 30 random photo pairs: M2 was closer to the target than the unedited photo in 0. This pair has the median slider error of those tries.",
+  "photos": "own photos",
+  "source": "04_teal_and_orange_hsl_only_source.png",
+  "reference": "04_teal_and_orange_hsl_only_reference.png",
+  "target": "04_teal_and_orange_hsl_only_target.png",
+  "true_sliders": "Green hue +60, Blue hue -80, Orange sat. +60, Blue sat. +50",
+  "m2_answer": "Green hue +0, Blue hue +0, Orange sat. -1, Blue sat. +0",
+  "dE00_unedited": 1.05,
+  "dE00_after_m2": 2.54
+ }
+]

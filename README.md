@@ -28,7 +28,7 @@ Project brief: [RefGrade_Project.pdf](RefGrade_Project.pdf)
 | M2 network, training script, A1 / A2 | trained on the cluster on 1 Dec 2026, and again with an L2 θ-loss on 2 Dec (kept as a third adjustment, A3); **good on the synthetic test, no gain on Expert C**, see [First training run](#first-training-run-1-dec-2026), [Test results](#test-results-1-dec-2026) and [L2 θ-loss](#l2-θ-loss-2-dec-2026) |
 | Preprocessing P1 (Gaussian pyramid, Lab) and P2 (sensor noise, bilateral filter) | done, tested |
 | Metrics (ΔE00, PSNR, SSIM, LPIPS, θ-MAE), evaluation script, heatmap | done; T1 and T2 run on the full test split on the cluster, LPIPS included |
-| Lightroom `.xmp` export, CLI, live demo | done; the demo has six prepared pairs with known answers; the preset has not been opened in Lightroom yet |
+| Lightroom `.xmp` export, CLI, live demo | done; the demo ships with four prepared pairs from our own photos and can add six from the FiveK test photos, all with known answers or scores; the preset has not been opened in Lightroom yet |
 | Slide figures | 13 figures drawn from the results and the test photos on 2 Dec 2026, see [Figures and demo pairs](#figures-and-demo-pairs-2-dec-2026) |
 | MIT-Adobe FiveK | downloaded to the department cluster on 1 Dec 2026: all 5,000 RAW photos and Expert C's 500 test edits as 512 px copies (5.1 GB). This repository's own `data/` folder holds only a 20-photo pilot |
 
@@ -62,10 +62,12 @@ Live demo (upload photo + reference, get sliders, edited photo and preset):
 uv run python app/demo.py
 ```
 
-With the prepared pairs in place ([how to make them](#the-demos-prepared-pairs))
-the demo lists them under the upload boxes. One click loads a source, a
-reference, the ground truth and a note on how often M2 gets that kind of look
-right.
+The demo lists prepared pairs under the upload boxes. One click loads a
+source, a reference, the ground truth and a note on how often M2 gets that kind
+of look right. Four pairs made from our own photos ship in `app/examples/`, so
+they are there straight after cloning. A second group, from the FiveK test
+photos, appears once it has been made
+([how to make them](#the-demos-prepared-pairs)).
 
 ## The edit pipeline
 
@@ -224,7 +226,8 @@ scripts/         prepare_fivek.py, train_m2.py, evaluate.py, combine_results.py,
                  make_figures.py, make_demo_pairs.py
 slurm/           job scripts for the department's DGX B200
 app/demo.py      live demo
-tests/           51 tests
+app/examples/    four prepared pairs for the demo, from our own photos
+tests/           54 tests
 ```
 
 ## Early finding to plan around
@@ -496,6 +499,46 @@ The HSL-only look is there to fail on purpose. Even on the looks M2 handles,
 it gets the direction right and the amount short: one or two sliders land near
 the truth and the others are shrunk towards zero.
 
+**Pairs from your own photos.** The same four looks can be built from any
+folder of photos, which is how the demo is really used: finished JPEG files on
+both sides, not RAW copies.
+
+```bash
+uv run python scripts/make_demo_pairs.py --photos ~/Pictures/trip --skip IMG_0012 IMG_0031
+```
+
+Writes four pairs to `data/demo_pairs_own/`, which the demo lists as a group of
+its own. `--skip` takes file names without the extension, for photos that
+should not be shown, such as photos of people; a name that matches no file
+stops the script. Nothing is written to the photo folder, and the saved copies
+are 512 px with no camera data. That folder is ignored by git, so your photos
+stay on your machine.
+
+The four pairs in `app/examples/` were made the same way with
+`--out app/examples`. That folder is tracked by git and this repository is
+public: write there only from photos you are free to publish. The pairs in it
+show no people.
+
+Run on 2 Dec 2026 on 29 of our own photos (26 MP camera JPEG files exported
+from Lightroom), 30 random pairs per look:
+
+| Look | Mean ΔE00, before to after M2 | M2 beats no edit on | Same look on FiveK RAW copies | The kept pair: M2 answers | Its ΔE00 |
+|---|---|---|---|---|---|
+| Cool and dark | 9.7 to 10.1 | 19 of 30 | 9.2 to 4.6, 29 of 30 | −0.32 EV, −4, +13 | 10.2 to 5.8 |
+| Faded | 5.8 to 6.1 | 17 of 30 | 6.2 to 3.0, 28 of 30 | +22, −1, −58 | 7.5 to 5.8 |
+| Warm and bright | 9.4 to 6.9 | 27 of 30 | 9.7 to 7.6, 25 of 30 | +1.14 EV, +7, +48 | 8.1 to 6.2 |
+| Teal and orange, HSL only | 1.4 to 7.0 | 0 of 30 | 1.8 to 4.2, 2 of 30 | all 0 or −1 | 1.1 to 2.5 |
+
+M2 is clearly weaker on finished photos. On two of the three global looks it
+wins on about 6 pairs in 10 and the mean ΔE00 gets slightly worse (9.7 to 10.1,
+5.8 to 6.1): the pairs it loses, it loses by more than it gains on the others.
+Averaged over the 30 tries, its answers are off in two consistent ways. It
+answers too bright: exposure +0.08 where −0.70 is true and +0.84 where +0.70 is
+true (−0.63 and +0.23 on RAW copies). And it barely reads contrast and blacks
+in the Faded look: −2 and +8 where −40 and +50 are true (−20 and +42 on RAW
+copies). A finished photo is already brighter and more contrasty than the RAW
+copies M2 was trained on, and M2 takes part of that for the look.
+
 ### What the figures and pairs add to the results
 
 - **M2 helps when the look is strong and hurts when it is subtle.** On T1 its
@@ -518,6 +561,12 @@ the truth and the others are shrunk towards zero.
   reference's editor did as the look. Photos found online are finished photos,
   which is why a downloaded reference does worse in the demo than the prepared
   pairs.
+- **Our own photos confirm it.** On 29 finished JPEG files of our own, M2 beats
+  no edit on 19, 17 and 27 of 30 pairs for the three global looks, against 29,
+  28 and 25 on FiveK RAW copies and 25, 24 and 20 on FiveK with Expert C's edit
+  on both sides. The gap to RAW is the cost of training only on RAW copies; it
+  is a limit of this model in real use, and training on finished photos as well
+  is the obvious next step.
 
 ### One rotated pair in T2
 
