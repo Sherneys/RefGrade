@@ -44,7 +44,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import numpy as np
 import torch
@@ -70,6 +70,12 @@ TIFF_MAGIC = (b"II*\x00", b"MM\x00*")  # a DNG is a TIFF container
 # ---------------------------------------------------------------------------
 # HTTP range access
 # ---------------------------------------------------------------------------
+def expert_url(expert: str, name: str) -> str:
+    """Address of one expert edit. 29 photo names hold spaces or brackets, which
+    a URL may only carry percent-encoded."""
+    return EXPERT_URL.format(expert=expert, name=quote(name))
+
+
 class RangeFetcher:
     """GET byte ranges of one URL over a kept-alive connection, with retries."""
 
@@ -359,7 +365,7 @@ def cmd_expert(args) -> None:
 
     def worker(name: str):
         try:
-            data = RangeFetcher(EXPERT_URL.format(expert=args.expert, name=name)).get_resumable()
+            data = RangeFetcher(expert_url(args.expert, name)).get_resumable()
             expert_to_cache(data, out_dir / f"{name}.png", args.size)
             return name, None
         except Exception as exc:

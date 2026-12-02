@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 from PIL import Image
 
@@ -199,3 +200,46 @@ def test_fivek_raw_fetches_test_photos_first_and_rejects_a_stale_index(tmp_path,
     prepare.cmd_raw(args)
     out = capsys.readouterr().out
     assert "5 failed" in out and "rebuild" in out and len(cached()) == 5
+
+
+def test_fivek_expert_address_encodes_names_with_spaces():
+    prepare = _prepare_module()
+    url = prepare.expert_url("c", "a2890-2004-03-29 08-35-06 CRW_5767")
+    assert url.endswith("/tiff16_c/a2890-2004-03-29%2008-35-06%20CRW_5767.tif")
+    assert prepare.expert_url("c", "a0001-jmac_DSC1459").endswith("/tiff16_c/a0001-jmac_DSC1459.tif")
+    names = [n for split in json.loads(prepare.BUNDLED["raw_512/splits.json"].read_text()).values() for n in split]
+    assert all(" " not in prepare.expert_url("c", n) for n in names)  # http.client refuses a raw space
+
+
+def _write_scores(folder, methods):
+    """methods: name -> dE00 per case. The other columns get fixed values."""
+    folder.mkdir(parents=True)
+    lines = ["image,method,dE00,PSNR,SSIM,LPIPS,theta_MAE,seconds"]
+    for name, values in methods.items():
+        lines += [f"{i},{name},{v},20.0,0.8,0.1,{'' if name == 'none' else 0.25},0.001" for i, v in enumerate(values)]
+    (folder / "per_image.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_combined_table_adds_the_l2_models_as_a3_and_checks_the_cases_match(tmp_path):
+    spec = importlib.util.spec_from_file_location("combine_results", Path(__file__).parents[1] / "scripts" / "combine_results.py")
+    combine_results = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(combine_results)
+
+    floor = [8.0 + 0.1 * i for i in range(30)]
+    _write_scores(tmp_path / "base", {"none": floor, "m2": [v - 2 for v in floor], "a1": floor})
+    _write_scores(tmp_path / "l2", {"none": floor, "m2": [v - 2.5 for v in floor], "a1": [v - 3 for v in floor]})
+    table = "\n".join(combine_results.combine(tmp_path / "base", tmp_path / "l2", tmp_path / "out", "t1"))
+
+    rows = {line.split("|")[1].strip(): [c.strip() for c in line.split("|")] for line in table.splitlines() if line.count("|") == 11}
+    assert list(rows)[2:] == ["-", "M2", "A1", "A3", "A1+A3"]  # after the header: the brief's rows, then L2
+    assert rows["M2"][3] == "7.450" and rows["M2"][8].startswith("-2.00") and rows["M2"][9] == "100%"
+    assert rows["A1"][8] == "0.00" and rows["A1"][9] == ""  # a model that never edits is not "better half the time"
+    assert rows["A1+A3"][8].startswith("-3.00")
+    assert "| A3 | -0.50 [-0.50, -0.50] | 100% |" in table  # adjustments are also set against M2
+    methods = {line.split(",")[1] for line in (tmp_path / "out" / "per_image.csv").read_text().splitlines()[1:]}
+    assert methods == {"none", "m2", "a1", "a3", "a1+a3"}
+
+    # Scores from a different set of cases must not be joined.
+    _write_scores(tmp_path / "other", {"none": [v + 1 for v in floor], "m2": floor, "a1": floor})
+    with pytest.raises(SystemExit):
+        combine_results.combine(tmp_path / "base", tmp_path / "other", tmp_path / "out2", "t1")

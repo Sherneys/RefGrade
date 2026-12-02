@@ -6,9 +6,17 @@ GPU machine when a slot is free. The job scripts here follow the cluster's own
 [documentation](https://gitlab.nattee.net/cp-dgx/docs/-/tree/main/slurm); its
 README has a one-page summary of the rules.
 
-Status: the scripts were dry-run on a Mac against a stand-in for the cluster's
-folders (train, resume after a cut-off, evaluate). They have not run on the
-cluster itself yet.
+Status (1 Dec 2026): all eight steps have run on the cluster. The environment
+built in 33 seconds, the GPU check saw the B200 and passed the test suite, and
+the full download took 1 hour 17 minutes: all 5,000 RAW photos and Expert C's
+500 test edits, 5.1 GB as 512 px copies. The timing run took 7 seconds for its
+epoch, and M2 and A1 then trained in 23 and 18 minutes, both stopping early at
+epoch 12 (about 113 and 90 seconds per epoch). The evaluation took 35 minutes
+(T1 about 9, T2 about 26). On 2 Dec both models were trained again with an L2
+θ-loss (16 minutes each) and scored in 11 minutes, see
+[A second experiment](#a-second-experiment). Resuming after a cut-off has not
+happened on the cluster; it was only dry-run on a Mac against a stand-in for
+its folders.
 
 ## What the cluster allows
 
@@ -57,8 +65,9 @@ at the same time if nobody else in your lab has a job running.
 **Step 3 tells you how long the download will take.** Its log ends with the
 measured download rate and an estimate for the remaining photos. From a home
 connection the MIT server gave about 1 MB/s, which would mean about 14 hours
-for the 49 GB of RAW photos and several resubmissions of step 4; the cluster's
-own connection has not been measured yet.
+for the 49 GB of RAW photos. On the cluster the trial measured about 10 MB/s,
+and the full download on 1 Dec 2026 then finished in one job: 62 minutes for
+the RAW photos at 13 MB/s and 15 minutes for the Expert C edits.
 
 The download needs no indexing step: the archive's table of contents and the
 train/val/test split come with the project. RAW photos arrive test split
@@ -66,15 +75,43 @@ first, then val, then train, and the log ends with a count per split, such as
 `RAW photos cached: test 500/500, val 500/500, train 1830/4000`. Expert C's
 edits are fetched for the 500 test photos only (16 GB), which is all T2 uses.
 
-The time limits are ceilings, not estimates; nothing has been timed on this
-machine yet. A shorter honest limit starts sooner, and any limit can be
+The time limits are ceilings, not estimates; each step has been timed
+once on this machine. A shorter honest limit starts sooner, and any limit can be
 overridden when submitting, for example `sbatch --time=01:00:00 slurm/train.sbatch`.
 
 **Step 5 tells you whether training fits in one job.** It trains on 200 photos
 (4,000 triplets). Look at the `seconds` column of `runs/timing/log.csv`: the
 full 30-epoch schedule takes about 600 times that. Under 36 seconds means the
 whole schedule fits in 6 hours. The first epoch includes start-up time, so this
-estimate runs high.
+estimate runs high. Measured on 1 Dec 2026: 7 seconds, so about 70 minutes
+for the full schedule.
+
+## A second experiment
+
+The same two scripts run a variant; only the names change. `EXTRA` is passed to
+the Python script as written, `M2_RUN` and `A1_RUN` say which training runs to
+score, and `RESULTS` is the folder the tables are copied to, so the first
+tables are not overwritten. The L2 θ-loss runs of 2 Dec 2026 were:
+
+```bash
+RUN=m2_l2 EXTRA="--theta-loss l2" sbatch slurm/train.sbatch
+```
+
+```bash
+RUN=a1_l2 LOSS=theta_only EXTRA="--theta-loss l2" sbatch slurm/train.sbatch
+```
+
+```bash
+M2_RUN=m2_l2 A1_RUN=a1_l2 RESULTS=results/l2 EXTRA="--methods none m2 a1 a2" sbatch slurm/evaluate.sbatch
+```
+
+`--methods` leaves out B0 and M1, which do not depend on the trained model.
+M1 is what makes T2 slow, so this evaluation took 11 minutes instead of 35.
+
+In the main table these two models are the third adjustment, A3 and A1+A3.
+Once `results/` and `results/l2/` are copied back to your own machine,
+`scripts/combine_results.py` joins them into `results/main/`; it runs no model,
+so it needs no job (see the main README).
 
 ## If a training job is cut off
 
@@ -94,6 +131,15 @@ already converted are skipped. Its log ends with a count of photos that
 failed; resubmit to retry those.
 
 ## Watching jobs
+
+A live view of the queue and of each running job's latest log lines, from your
+own machine:
+
+```bash
+ssh -t <you>@161.200.93.55 RefGrade/slurm/watch.sh
+```
+
+Or by hand, on the cluster:
 
 ```bash
 squeue -u $USER -o '%.18i %.12q %.14b %.10l %.10T %r'
@@ -135,5 +181,6 @@ check_gpu.sbatch      PyTorch sees the B200; the test suite passes there
 prepare_fivek.sbatch  scripts/prepare_fivek.py: raw, then expert
 train.sbatch          scripts/train_m2.py with --resume true
 evaluate.sbatch       scripts/evaluate.py t1 and t2
+watch.sh              live view of your jobs and their logs; run it over ssh -t
 logs/                 job output
 ```

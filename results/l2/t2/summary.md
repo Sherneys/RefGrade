@@ -1,0 +1,10 @@
+### T2 FiveK expert - 500 test cases from 500 photos
+
+| ID | Method | dE00 (lower) | PSNR (higher) | SSIM (higher) | LPIPS (lower) | theta-MAE (lower) | Time / img (s) |
+|---|---|---|---|---|---|---|---|
+| - | No edit (source as is) | 13.117 | 17.698 | 0.722 | 0.165 | n/a | 0.0003 |
+| M2 | Deep-learning regressor, full loss | 14.266 | 16.938 | 0.690 | 0.172 | n/a | 0.0034 |
+| A1 | Adjustment 1 - M2 trained with theta-loss only | 14.001 | 17.109 | 0.686 | 0.168 | n/a | 0.0033 |
+| A2 | Adjustment 2 - M2 prediction refined by M1 (hybrid) | 17.805 | 15.537 | 0.656 | 0.272 | n/a | 0.7225 |
+
+Device: cuda. Time is wall-clock per image inside a batch of 1.

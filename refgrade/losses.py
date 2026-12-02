@@ -124,6 +124,28 @@ def theta_l1(pred: Tensor, target: Tensor) -> Tensor:
     return (S.normalise(pred) - S.normalise(target)).abs().mean(-1)
 
 
+THETA_LOSSES = ("l1", "l2", "huber")
+
+
+def theta_loss(pred: Tensor, target: Tensor, kind: str = "l1", delta: float = 0.25) -> Tensor:
+    """Slider error in normalised units, as a training loss. -> (B,)
+
+    ``l1`` is the brief's loss. The answer that minimises it is the median, and
+    half of all sampled slider values are exactly zero, so it holds a slider at
+    zero until the network is sure it moved. ``l2`` aims at the mean instead,
+    which moves as soon as there is any evidence. ``huber`` is l2 for errors
+    below ``delta`` and l1 above it.
+    """
+    err = S.normalise(pred) - S.normalise(target)
+    if kind == "l1":
+        return err.abs().mean(-1)
+    if kind == "l2":
+        return err.square().mean(-1)
+    if kind == "huber":
+        return F.huber_loss(err, torch.zeros_like(err), delta=delta, reduction="none").mean(-1)
+    raise ValueError(f"unknown theta loss '{kind}', expected one of {THETA_LOSSES}")
+
+
 def downsample_for_stats(srgb: Tensor, size: int = 64) -> Tensor:
     """Statistics do not need resolution; shrinking keeps histograms cheap."""
     if srgb.shape[-1] <= size and srgb.shape[-2] <= size:
