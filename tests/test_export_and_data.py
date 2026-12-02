@@ -243,3 +243,49 @@ def test_combined_table_adds_the_l2_models_as_a3_and_checks_the_cases_match(tmp_
     _write_scores(tmp_path / "other", {"none": [v + 1 for v in floor], "m2": floor, "a1": floor})
     with pytest.raises(SystemExit):
         combine_results.combine(tmp_path / "base", tmp_path / "other", tmp_path / "out2", "t1")
+
+
+def _load_script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_result_charts_draw_from_a_results_folder_and_keep_other_captions(tmp_path):
+    figures = _load_script("make_figures")
+    floor = [4.0 + 0.4 * i for i in range(40)]  # the weakest quarter is the first ten cases: mean 5.8
+    methods = {"none": floor, "b0": [v + 6 for v in floor], "m1": [v + 5 for v in floor], "m2": [0.5 * v + 2 for v in floor],
+               "a1": floor, "a2": [v + 5 for v in floor], "a3": [0.5 * v + 1.9 for v in floor], "a1+a3": [0.5 * v + 1.8 for v in floor]}
+    for test in ("t1", "t2"):
+        _write_scores(tmp_path / "main" / test, methods)
+    for name, value in (("per_slider_mae.csv", "0.3"), ("per_slider_corr.csv", "0.5")):
+        rows = [",".join(["method", *S.NAMES])] + [",".join([m, *[value] * len(S.NAMES)]) for m in ("m1", "m2", "a2", "a3", "a1+a3")]
+        rows.append(",".join(["a1", *[""] * len(S.NAMES)]))  # a model that never moves has no correlation
+        (tmp_path / "main" / "t1" / name).write_text("\n".join(rows) + "\n")
+
+    out = tmp_path / "figures"
+    out.mkdir()
+    (out / "captions.md").write_text("# Figures\n\n## error_maps.png\n\nKept from an earlier run.\n")
+    figures.style()
+    book = figures.Book(out)
+    figures.figure_bars(tmp_path / "main", book)
+    figures.figure_per_case(tmp_path / "main", book)
+    figures.figure_heatmaps(tmp_path / "main", book)
+    book.write_captions()
+
+    for name in ("results_against_no_edit.png", "results_m2_per_case.png", "per_slider_mae.png", "per_slider_corr.png"):
+        assert (out / name).stat().st_size > 5000, name
+    captions = (out / "captions.md").read_text()
+    assert "## results_m2_per_case.png" in captions
+    assert "weakest look M2 moves ΔE00 from 5.8 to 4.9" in captions  # the caption's numbers come from the scores
+    assert "## error_maps.png\n\nKept from an earlier run." in captions  # a group not drawn this time keeps its caption
+
+
+def test_demo_pair_slider_text_is_in_lightroom_units():
+    pairs = _load_script("make_demo_pairs")
+    theta = S.from_dict({"exposure": -0.7, "temperature": -0.5, "hue_blue": -0.4})
+    assert pairs.describe(theta) == "Exposure -0.70 EV, Temperature -50, Blue hue -80"
+    assert pairs.describe(torch.zeros(len(S.NAMES))) == "no change"
+    nearly_zero = S.from_dict({"exposure": -0.001})
+    assert pairs.describe(nearly_zero, ["exposure", "contrast"]) == "Exposure +0.00 EV, Contrast +0"

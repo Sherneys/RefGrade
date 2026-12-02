@@ -28,7 +28,8 @@ Project brief: [RefGrade_Project.pdf](RefGrade_Project.pdf)
 | M2 network, training script, A1 / A2 | trained on the cluster on 1 Dec 2026, and again with an L2 θ-loss on 2 Dec (kept as a third adjustment, A3); **good on the synthetic test, no gain on Expert C**, see [First training run](#first-training-run-1-dec-2026), [Test results](#test-results-1-dec-2026) and [L2 θ-loss](#l2-θ-loss-2-dec-2026) |
 | Preprocessing P1 (Gaussian pyramid, Lab) and P2 (sensor noise, bilateral filter) | done, tested |
 | Metrics (ΔE00, PSNR, SSIM, LPIPS, θ-MAE), evaluation script, heatmap | done; T1 and T2 run on the full test split on the cluster, LPIPS included |
-| Lightroom `.xmp` export, CLI, live demo | done; the preset has not been opened in Lightroom yet |
+| Lightroom `.xmp` export, CLI, live demo | done; the demo has six prepared pairs with known answers; the preset has not been opened in Lightroom yet |
+| Slide figures | 13 figures drawn from the results and the test photos on 2 Dec 2026, see [Figures and demo pairs](#figures-and-demo-pairs-2-dec-2026) |
 | MIT-Adobe FiveK | downloaded to the department cluster on 1 Dec 2026: all 5,000 RAW photos and Expert C's 500 test edits as 512 px copies (5.1 GB). This repository's own `data/` folder holds only a 20-photo pilot |
 
 ## Setup
@@ -60,6 +61,11 @@ Live demo (upload photo + reference, get sliders, edited photo and preset):
 ```bash
 uv run python app/demo.py
 ```
+
+With the prepared pairs in place ([how to make them](#the-demos-prepared-pairs))
+the demo lists them under the upload boxes. One click loads a source, a
+reference, the ground truth and a note on how often M2 gets that kind of look
+right.
 
 ## The edit pipeline
 
@@ -214,10 +220,11 @@ refgrade/
   metrics.py     ΔE00, PSNR, SSIM, LPIPS, θ-MAE
   xmp.py         Lightroom preset export
   io.py, cli.py
-scripts/         prepare_fivek.py, train_m2.py, evaluate.py, combine_results.py
+scripts/         prepare_fivek.py, train_m2.py, evaluate.py, combine_results.py,
+                 make_figures.py, make_demo_pairs.py
 slurm/           job scripts for the department's DGX B200
 app/demo.py      live demo
-tests/           49 tests
+tests/           51 tests
 ```
 
 ## Early finding to plan around
@@ -406,3 +413,118 @@ epoch to the next, as much as the T1 gap between the L1 and L2 models, so the
 intervals above compare these four checkpoints, not the two recipes. The cure
 of A1's collapse (8.44 to 6.20) is far outside that noise. The T2 ceiling
 (fitting θ to the target itself) is still not measured.
+
+## Figures and demo pairs (2 Dec 2026)
+
+Both scripts below need the 500 test photos on your own machine. The charts
+alone (`--only results`) need nothing but `results/main/`.
+
+### Copy the test photos from the cluster
+
+500 RAW copies and Expert C's 500 edits, 622 MB, into `data/fivek_test/`. With
+your cluster user name and lab in place of `<you>` and `<lab>`:
+
+```bash
+uv run python -c "import json; print('splits.json'); [print(n + '.npy') for n in json.load(open('scripts/fivek_splits.json'))['test']]" | rsync -av --files-from=- <you>@161.200.93.55:/scratch/<lab>/<you>/refgrade/fivek/raw_512/ data/fivek_test/raw_512/
+```
+
+```bash
+rsync -av <you>@161.200.93.55:/scratch/<lab>/<you>/refgrade/fivek/expert_c_512 data/fivek_test/
+```
+
+The four checkpoints (`runs/m2_full`, `runs/m2_l2` and the two A1 runs) come
+back with the `rsync` line in [slurm/README.md](slurm/README.md).
+
+### Slide figures
+
+```bash
+uv run python scripts/make_figures.py
+```
+
+Writes 13 PNG files and `captions.md` to `outputs/figures/`. `--only` takes any
+of `results`, `dataset`, `preprocessing`, `errormaps`, `cases`.
+
+| Slide | File | Shows |
+|---|---|---|
+| 4 | `dataset_triplets.png` | source, reference and target of one case per test |
+| 4 | `dataset_looks.png` | how a synthetic look is sampled; how far looks move a photo on T1 and T2 |
+| 4 | `dataset_raw_vs_expert.png` | lightness and chroma of the test photos before and after Expert C |
+| 6 | `preprocessing_p1.png` | pyramid against plain subsampling; the Lab channels |
+| 6 | `preprocessing_p2.png` | sensor noise and the bilateral filter, with ΔE00 to the clean photo |
+| 9 | `results_against_no_edit.png` | every method against no edit, with intervals, both tests |
+| 9 | `results_m2_per_case.png` | M2 case by case: before against after |
+| 9 | `per_slider_mae.png`, `per_slider_corr.png` | per-slider heatmaps on T1 |
+| 9 | `error_maps.png` | every method's output on one case per test, with ΔE00 maps |
+| 10, 11 | `cases_success.png`, `cases_failure.png`, `cases_typical.png` | M2's largest gains, largest losses and median cases |
+
+Cases are picked by rule from `results/main/*/per_image.csv`, never by eye:
+the largest gains, the largest losses and the cases nearest the median gain,
+one per source photo. The triplet and error-map figures use the T1 case at the
+75th percentile of look strength and the median T2 pair; `--t1-case` and
+`--t2-case` choose others. Every photo figure rebuilds its cases on this
+machine and stops if no edit, M2 or A3 scores more than 0.05 ΔE00 away from the
+table. B0, M1 and A2 are run again here and can differ by about 0.1.
+`captions.md` says which cases each figure shows and their scores.
+
+The figures and the demo pairs contain FiveK photos, some of people, so both
+folders are in `.gitignore`. Check the dataset's licence before putting them
+anywhere public.
+
+### The demo's prepared pairs
+
+```bash
+uv run python scripts/make_demo_pairs.py
+```
+
+Writes six pairs to `data/demo_pairs/`, which `app/demo.py` loads when it
+starts. Four are named looks with a few sliders set by hand, applied to one
+test photo to make the reference and to another to make the ground truth. Each
+look is tried on 30 random pairs of test photos, and the pair kept is the one
+with the median slider error, so it is typical. Two are Expert C pairs: M2's
+largest gain and largest loss on T2.
+
+| Pair | True sliders | M2 answers | ΔE00 to the target, before to after | M2 beats no edit on |
+|---|---|---|---|---|
+| Cool and dark | Exposure −0.70 EV, Temperature −50, Contrast +40 | −0.11 EV, −58, +9 | 8.3 to 6.0 | 29 of 30 |
+| Faded | Contrast −40, Blacks +50, Saturation −60 | −39, +15, −20 | 5.1 to 1.8 | 28 of 30 |
+| Warm and bright | Exposure +0.70 EV, Temperature +50, Saturation +30 | +0.00 EV, +29, +9 | 10.4 to 9.2 | 25 of 30 |
+| Teal and orange, HSL only | Green hue +60, Blue hue −80, Orange sat +60, Blue sat +50 | all 0 | 3.0 to 3.3 | 2 of 30 |
+| Expert C, M2's best pair | none exist | largest three: Exposure +1.32 EV, Saturation +55, Tint −36 | 20.4 to 5.7 | 207 of 500 |
+| Expert C, M2's worst pair | none exist | largest three: Exposure +1.29 EV, Blacks −24, Saturation +16 | 6.2 to 23.2 | 207 of 500 |
+
+The HSL-only look is there to fail on purpose. Even on the looks M2 handles,
+it gets the direction right and the amount short: one or two sliders land near
+the truth and the others are shrunk towards zero.
+
+### What the figures and pairs add to the results
+
+- **M2 helps when the look is strong and hurts when it is subtle.** On T1 its
+  gain correlates at 0.68 with how far the look moves the photo. By quarter of
+  look strength, weakest to strongest, ΔE00 goes 3.8 to 5.3 (M2 wins on 38% of
+  cases), 6.5 to 5.9 (68%), 9.0 to 6.7 (79%) and 14.5 to 7.8 (90%).
+- **M2 edits when there is nothing to copy.** With no look at all (the
+  reference is an unedited photo of another scene) it still moves the photo by
+  3.6 ΔE00 on average, over 30 random pairs. It reads part of the difference
+  between two scenes as an edit. That is the cost it pays on every subtle look,
+  and the largest losses in `cases_failure.png` are of this kind.
+- **A finished reference misleads it, a finished source does not.** The same
+  30 pairs per look were run with Expert C's edit standing in for the RAW copy
+  on either side. With an edited source, M2 does as well as from RAW (ΔE00
+  after M2: 5.3 against 4.6, 3.4 against 3.0, 8.5 against 7.6 for the three
+  global looks, with the same number of wins). With an edited reference it does
+  worse on every look (6.5, 5.0, 9.2; wins fall from 29, 28, 25 to 27, 24, 16),
+  and with no look it moves the photo by 5.4 instead of 3.6. M2 was trained on
+  references that are a RAW copy plus a look, so it treats everything the
+  reference's editor did as the look. Photos found online are finished photos,
+  which is why a downloaded reference does worse in the demo than the prepared
+  pairs.
+
+### One rotated pair in T2
+
+T2 pair 335 (`a3401-20061111_122429__E6B5415`) is not aligned: Expert C's edit
+is in portrait and the RAW copy in landscape, a 270° turn. It is the only one of
+500, found by comparing thumbnails of every pair. Its score is meaningless but
+it is still in the tables. Leaving it out moves the T2 means by at most 0.025
+ΔE00 (no edit 13.117 to 13.093, M2 13.695 to 13.670) and the paired
+differences by at most 0.006, so no conclusion changes. The figure and
+demo-pair scripts skip it when choosing cases.
